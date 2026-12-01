@@ -161,42 +161,45 @@ with overview:
         st.info('is_anomaly etiketi bulunmadığı için precision, recall ve F1 hesaplanmıyor.')
 
 with inspect:
-    indices = result.test.sort_values('anomaly_score', ascending=False).index.tolist()
-    idx = st.selectbox('İncelenecek test kaydı', indices,
-        format_func=lambda i: f"{result.test.loc[i, 'timestamp'].date()} · {result.test.loc[i, 'machine']} · skor {result.test.loc[i, 'anomaly_score']:.3f}")
-    ctx = record_context(result, idx)
-    feature_details = pd.DataFrame(ctx['features']).T.rename(columns={
-        'value': 'Kayıt değeri', 'training_median': 'Geçmiş medyan',
-        'training_p10': 'Geçmiş P10', 'training_p90': 'Geçmiş P90',
-        'range_status': 'Geçmiş aralığı'})
-    feature_details['Geçmiş aralığı'] = feature_details['Geçmiş aralığı'].map({
-        'below': 'Altında', 'within': 'İçinde', 'above': 'Üstünde'})
-    st.dataframe(feature_details, width='stretch')
-    st.caption('Referans: eğitimdeki aynı makine kayıtları; bulunamazsa tüm eğitim kayıtları. Bunlar model özellik katkıları değildir.')
-    model = st.text_input('Yüklü Ollama model adı', placeholder='ollama list çıktısındaki ad')
-    if st.button('Yüklü modelleri göster'):
-        try:
-            st.write(list_models())
-        except Exception:
-            st.warning('Yerel Ollama erişilemiyor. Ollama uygulamasını açıp ollama list ile kontrol edin.')
-    st.caption('Açıklama isteğinde yalnızca seçilen kayıt ve geçmiş istatistikleri yerel Ollama’ya gönderilir.')
-    key = (idx, model)
-    if st.button('Ollama ile açıkla', disabled=not model.strip()):
-        try:
-            with st.spinner('Yerel model açıklama hazırlıyor…'):
-                st.session_state.setdefault('explanations', {})[key] = explain(ctx, model)
-        except (RuntimeError, ValueError) as exc:
-            st.error(str(exc))
-    answer = st.session_state.get('explanations', {}).get(key)
-    if answer:
-        st.write(answer['summary'])
-        st.markdown('**Gözlemler**')
-        for text in answer['observations']:
-            st.write('• ' + text)
-        st.markdown('**Önerilen kontroller**')
-        for text in answer['checks']:
-            st.write('• ' + text)
-        st.warning(answer['limitation'])
+    indices = filtered.sort_values('anomaly_score', ascending=False).index.tolist()
+    if not indices:
+        st.info('Seçilen makine ve tarih aralığında incelenecek kayıt yok.')
+    else:
+        idx = st.selectbox('İncelenecek test kaydı', indices,
+            format_func=lambda i: f"{result.test.loc[i, 'timestamp'].isoformat(sep=' ')} · {result.test.loc[i, 'machine']} · skor {result.test.loc[i, 'anomaly_score']:.3f}")
+        ctx = record_context(result, idx)
+        feature_details = pd.DataFrame(ctx['features']).T.rename(columns={
+            'value': 'Kayıt değeri', 'training_median': 'Geçmiş medyan',
+            'training_p10': 'Geçmiş P10', 'training_p90': 'Geçmiş P90',
+            'range_status': 'Geçmiş aralığı'})
+        feature_details['Geçmiş aralığı'] = feature_details['Geçmiş aralığı'].map({
+            'below': 'Altında', 'within': 'İçinde', 'above': 'Üstünde'})
+        st.dataframe(feature_details, width='stretch')
+        st.caption('Referans: eğitimdeki aynı makine kayıtları; bulunamazsa tüm eğitim kayıtları. Bunlar model özellik katkıları değildir.')
+        model = st.text_input('Yüklü Ollama model adı', placeholder='ollama list çıktısındaki ad')
+        if st.button('Yüklü modelleri göster'):
+            try:
+                st.write(list_models())
+            except Exception:
+                st.warning('Yerel Ollama erişilemiyor. Ollama uygulamasını açıp ollama list ile kontrol edin.')
+        st.caption('Açıklama isteğinde yalnızca seçilen kayıt ve geçmiş istatistikleri yerel Ollama’ya gönderilir.')
+        key = (idx, model)
+        if st.button('Ollama ile açıkla', disabled=not model.strip()):
+            try:
+                with st.spinner('Yerel model açıklama hazırlıyor…'):
+                    st.session_state.setdefault('explanations', {})[key] = explain(ctx, model)
+            except (RuntimeError, ValueError) as exc:
+                st.error(str(exc))
+        answer = st.session_state.get('explanations', {}).get(key)
+        if answer:
+            st.write(answer['summary'])
+            st.markdown('**Gözlemler**')
+            for text in answer['observations']:
+                st.write('• ' + text)
+            st.markdown('**Önerilen kontroller**')
+            for text in answer['checks']:
+                st.write('• ' + text)
+            st.warning(answer['limitation'])
 
 with learn:
     st.markdown('''### Model ve Ollama iki ayrı iş yapar

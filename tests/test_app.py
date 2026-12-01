@@ -38,6 +38,9 @@ class AppTests(unittest.TestCase):
         if isinstance(chart_y, dict):
             chart_y = np.frombuffer(base64.b64decode(chart_y['bdata']), dtype=chart_y['dtype']).tolist()
         np.testing.assert_allclose(chart_y, [machine_rows[machine_rows.timestamp.dt.date == selected_day].anomaly_score.max()])
+        options = app.selectbox[0].options
+        self.assertEqual(len(options), len(machine_rows[machine_rows.timestamp.dt.date == selected_day]))
+        self.assertTrue(all(machine in option and str(selected_day) in option for option in options))
         app.checkbox[0].uncheck().run(timeout=30)
         self.assertEqual(len(app.exception), 0)
         app.selectbox[0].select(app.selectbox[0].options[-1]).run(timeout=30)

@@ -2,6 +2,7 @@ import json
 import io
 import unittest
 import zipfile
+from datetime import timedelta, timezone
 from unittest.mock import patch, MagicMock
 import pandas as pd
 from core import analyze, validate_data, feature_frame, FEATURES, export_csv, export_report, record_context
@@ -28,6 +29,19 @@ class ModelTests(unittest.TestCase):
         # Öğretici, belirgin anomalilerde başarısızlık regresyonunu yakala.
         self.assertGreater(self.result.metrics['recall'], .6)
         self.assertGreater(self.result.metrics['precision'], .6)
+
+    def test_test_features_are_present_for_every_machine(self):
+        test = self.result.test
+        pd.testing.assert_frame_equal(test[FEATURES], feature_frame(test))
+
+    def test_mixed_iso_timestamps_are_normalized_to_utc(self):
+        data = self.df.copy()
+        data['timestamp'] = data['timestamp'].astype(str)
+        first_timestamp = pd.Timestamp(data.loc[0, 'timestamp'], tz='UTC')
+        second_timestamp = pd.Timestamp(data.loc[1, 'timestamp'], tz='UTC')
+        data.loc[0, 'timestamp'] = first_timestamp.date().isoformat()
+        data.loc[1, 'timestamp'] = second_timestamp.tz_convert(timezone(timedelta(hours=3))).isoformat()
+        pd.testing.assert_series_equal(validate_data(data).timestamp, validate_data(self.df).timestamp)
 
     def test_per_machine_models_use_training_history_only(self):
         result = analyze(self.df, model_scope='per_machine')

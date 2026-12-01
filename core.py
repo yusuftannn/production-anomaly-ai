@@ -21,7 +21,7 @@ def validate_data(frame: pd.DataFrame) -> pd.DataFrame:
     if len(frame) > 100_000:
         raise ValueError('İlk sürüm en fazla 100.000 kayıt destekler.')
     df = frame.copy()
-    df['timestamp'] = pd.to_datetime(df['timestamp'], errors='coerce', utc=True)
+    df['timestamp'] = pd.to_datetime(df['timestamp'], format='mixed', errors='coerce', utc=True)
     if df['timestamp'].isna().any():
         raise ValueError('Geçersiz veya eksik tarih var; ISO 8601 tarih kullanın.')
     if df['machine'].isna().any() or df['machine'].astype(str).str.strip().eq('').any():
@@ -118,13 +118,13 @@ def analyze(frame: pd.DataFrame, contamination: float = 0.08, train_ratio: float
     fallback_machines = sorted(set(test['machine']) - set(machine_models)) if model_scope == 'per_machine' else []
     test['anomaly_score'] = np.nan
     test['predicted_anomaly'] = 0
+    test_features = feature_frame(test)
     for machine, group in test.groupby('machine', sort=True):
         active_model = machine_models.get(str(machine), model)
-        test_x = feature_frame(group)
-        test.loc[group.index, 'anomaly_score'] = -active_model.decision_function(test_x)
-        test.loc[group.index, 'predicted_anomaly'] = (active_model.predict(test_x) == -1).astype(int)
-    for col in FEATURES[1:]:
-        test[col] = test_x[col]
+        scores = -active_model.decision_function(test_features.loc[group.index])
+        test.loc[group.index, 'anomaly_score'] = scores
+        test.loc[group.index, 'predicted_anomaly'] = (scores > 0).astype(int)
+    test[FEATURES[1:]] = test_features[FEATURES[1:]]
     metrics = None
     if 'is_anomaly' in test:
         y, p = test['is_anomaly'], test['predicted_anomaly']

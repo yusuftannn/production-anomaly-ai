@@ -9,7 +9,7 @@ Bu proje, arıza nedeni teşhisi ya da öngörücü bakım yerine; operasyonel i
 - CSV ile üretim kayıtları yükleme
 - Zaman sırasına göre eğitim/test ayrımı
 - Isolation Forest tabanlı anomali tespiti
-- Makine filtresi, skor grafiği ve işaretlenen kayıt listesi
+- Makine ve tarih filtreleriyle skor grafiği, işaretlenen kayıt listesi ve kayıt inceleme
 - Günlük işaretlenen kayıt sayısı trendi ve özelliklerin geçmiş P10-P90 aralığıyla karşılaştırması
 - Test sonuçları, ölçümler ve analiz ayarlarını içeren ZIP raporu
 - İsteğe bağlı makineye özel model; eğitiminde 30'dan az kayıt bulunan makineler ortak modeli kullanır
@@ -65,7 +65,7 @@ timestamp,machine,production_count,scrap_count,downtime_minutes,shift_minutes
 
 Kolon açıklamaları:
 
-- `timestamp`: ISO 8601 tarih/zaman
+- `timestamp`: ISO 8601 tarih/zaman. Yalnızca tarih içeren değerler ile saat dilimi içeren zaman damgaları aynı dosyada kullanılabilir. Saat dilimi belirtilmeyen değerler UTC olarak yorumlanır.
 - `machine`: Makine kimliği
 - `production_count`: toplam üretim adedi
 - `scrap_count`: hatalı ürün adedi
