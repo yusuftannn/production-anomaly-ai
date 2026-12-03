@@ -6,7 +6,7 @@ from datetime import timedelta, timezone
 from unittest.mock import patch, MagicMock
 import pandas as pd
 from core import (analyze, validate_data, feature_frame, FEATURES, export_csv, export_report,
-                  read_production_csv, record_context)
+                  read_production_csv, record_context, score_new_records)
 from demo import generate_demo
 from ollama_client import explain
 
@@ -60,6 +60,27 @@ class ModelTests(unittest.TestCase):
         data.loc[0, 'timestamp'] = first_timestamp.date().isoformat()
         data.loc[1, 'timestamp'] = second_timestamp.tz_convert(timezone(timedelta(hours=3))).isoformat()
         pd.testing.assert_series_equal(validate_data(data).timestamp, validate_data(self.df).timestamp)
+
+    def test_semicolon_csv_accepts_decimal_comma(self):
+        data = self.df.assign(shift_minutes=480.5)
+        raw = data.to_csv(index=False, sep=';', decimal=',').encode('utf-8-sig')
+        parsed = validate_data(read_production_csv(raw, sep=';', decimal=','))
+        pd.testing.assert_series_equal(parsed['shift_minutes'], validate_data(data)['shift_minutes'])
+
+    def test_new_records_use_fitted_models_and_allow_single_unlabeled_record(self):
+        result = analyze(self.df, model_scope='per_machine')
+        sample = result.test.iloc[[0]][self.df.columns].drop(columns='is_anomaly')
+        scored = score_new_records(result, sample)
+        self.assertEqual(scored.iloc[0]['scoring_model_scope'], 'per_machine')
+        self.assertAlmostEqual(scored.iloc[0]['anomaly_score'], result.test.iloc[0]['anomaly_score'])
+        self.assertNotIn('anomaly_score', sample)
+
+        unseen = score_new_records(result, sample.assign(machine='Yeni makine'))
+        self.assertEqual(unseen.iloc[0]['scoring_model_scope'], 'shared')
+        expected = -result.model.decision_function(unseen[FEATURES])[0]
+        self.assertAlmostEqual(unseen.iloc[0]['anomaly_score'], expected)
+        with self.assertRaisesRegex(ValueError, 'son eğitim zamanından sonra'):
+            score_new_records(result, sample.assign(timestamp=result.train.timestamp.max()))
 
     def test_per_machine_models_use_training_history_only(self):
         result = analyze(self.df, model_scope='per_machine')

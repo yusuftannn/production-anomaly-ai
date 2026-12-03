@@ -12,10 +12,11 @@ REQUIRED = ['timestamp', 'machine', 'production_count', 'scrap_count', 'downtime
 FEATURES = ['production_count', 'scrap_rate', 'downtime_rate', 'production_per_running_minute']
 
 
-def read_production_csv(raw: bytes, sep: str = ',') -> pd.DataFrame:
+def read_production_csv(raw: bytes, sep: str = ',', decimal: str = '.') -> pd.DataFrame:
     if len(raw) > 10 * 1024 * 1024:
         raise ValueError('CSV en fazla 10 MB olabilir.')
-    return pd.read_csv(io.BytesIO(raw), sep=sep, encoding='utf-8-sig', converters={'machine': str})
+    return pd.read_csv(io.BytesIO(raw), sep=sep, decimal=decimal, encoding='utf-8-sig',
+                       converters={'machine': str})
 
 
 def _reject_records(invalid: pd.Series, message: str) -> None:
@@ -26,11 +27,15 @@ def _reject_records(invalid: pd.Series, message: str) -> None:
 
 
 def validate_data(frame: pd.DataFrame) -> pd.DataFrame:
+    return _validate_records(frame, min_records=60)
+
+
+def _validate_records(frame: pd.DataFrame, min_records: int) -> pd.DataFrame:
     missing = sorted(set(REQUIRED) - set(frame.columns))
     if missing:
         raise ValueError('Eksik kolonlar: ' + ', '.join(missing))
-    if len(frame) < 60:
-        raise ValueError('En az 60 kayıt gerekli.')
+    if len(frame) < min_records:
+        raise ValueError(f'En az {min_records} kayıt gerekli.')
     if len(frame) > 100_000:
         raise ValueError('İlk sürüm en fazla 100.000 kayıt destekler.')
     df = frame.copy()
@@ -124,18 +129,7 @@ def analyze(frame: pd.DataFrame, contamination: float = 0.08, train_ratio: float
                     n_estimators=200, contamination=contamination, random_state=42, n_jobs=-1)
                 machine_models[str(machine)].fit(feature_frame(group))
     fallback_machines = sorted(set(test['machine']) - set(machine_models)) if model_scope == 'per_machine' else []
-    test['anomaly_score'] = np.nan
-    test_features = feature_frame(test)
-    uses_machine_model = test['machine'].isin(machine_models)
-    test['scoring_model_scope'] = np.where(uses_machine_model, 'per_machine', 'shared')
-    shared_features = test_features.loc[~uses_machine_model]
-    if not shared_features.empty:
-        test.loc[shared_features.index, 'anomaly_score'] = -model.decision_function(shared_features)
-    for machine, group in test.loc[uses_machine_model].groupby('machine', sort=True):
-        test.loc[group.index, 'anomaly_score'] = -machine_models[machine].decision_function(
-            test_features.loc[group.index])
-    test['predicted_anomaly'] = test['anomaly_score'].gt(0).astype(int)
-    test[FEATURES[1:]] = test_features[FEATURES[1:]]
+    test = _score_records(test, model, machine_models)
     metrics = None
     if 'is_anomaly' in test:
         y, p = test['is_anomaly'], test['predicted_anomaly']
@@ -147,6 +141,31 @@ def analyze(frame: pd.DataFrame, contamination: float = 0.08, train_ratio: float
     unseen = sorted(set(test['machine']) - set(train['machine']))
     return Analysis(train, test, train_x, model, machine_models, model_scope,
                     fallback_machines, metrics, unseen)
+
+
+def score_new_records(result: Analysis, frame: pd.DataFrame) -> pd.DataFrame:
+    """Score records after the training period with the fitted models."""
+    records = _validate_records(frame, min_records=1)
+    if records['timestamp'].le(result.train['timestamp'].max()).any():
+        raise ValueError('Puanlanacak tüm kayıtlar son eğitim zamanından sonra olmalı.')
+    return _score_records(records, result.model, result.machine_models)
+
+
+def _score_records(records: pd.DataFrame, model: IsolationForest,
+                   machine_models: dict[str, IsolationForest]) -> pd.DataFrame:
+    features = feature_frame(records)
+    uses_machine_model = records['machine'].isin(machine_models)
+    records['scoring_model_scope'] = np.where(uses_machine_model, 'per_machine', 'shared')
+    records['anomaly_score'] = np.nan
+    shared_features = features.loc[~uses_machine_model]
+    if not shared_features.empty:
+        records.loc[shared_features.index, 'anomaly_score'] = -model.decision_function(shared_features)
+    for machine, group in records.loc[uses_machine_model].groupby('machine', sort=True):
+        records.loc[group.index, 'anomaly_score'] = -machine_models[machine].decision_function(
+            features.loc[group.index])
+    records['predicted_anomaly'] = records['anomaly_score'].gt(0).astype(int)
+    records[FEATURES[1:]] = features[FEATURES[1:]]
+    return records
 
 
 def record_context(result: Analysis, index: int) -> dict:
