@@ -12,6 +12,19 @@ REQUIRED = ['timestamp', 'machine', 'production_count', 'scrap_count', 'downtime
 FEATURES = ['production_count', 'scrap_rate', 'downtime_rate', 'production_per_running_minute']
 
 
+def read_production_csv(raw: bytes, sep: str = ',') -> pd.DataFrame:
+    if len(raw) > 10 * 1024 * 1024:
+        raise ValueError('CSV en fazla 10 MB olabilir.')
+    return pd.read_csv(io.BytesIO(raw), sep=sep, encoding='utf-8-sig', converters={'machine': str})
+
+
+def _reject_records(invalid: pd.Series, message: str) -> None:
+    positions = np.flatnonzero(invalid.to_numpy(dtype=bool))
+    if positions.size:
+        sample = ', '.join(str(position + 1) for position in positions[:5])
+        raise ValueError(f'{message} Veri kayıt numaraları: {sample} (toplam {positions.size}).')
+
+
 def validate_data(frame: pd.DataFrame) -> pd.DataFrame:
     missing = sorted(set(REQUIRED) - set(frame.columns))
     if missing:
@@ -22,32 +35,27 @@ def validate_data(frame: pd.DataFrame) -> pd.DataFrame:
         raise ValueError('İlk sürüm en fazla 100.000 kayıt destekler.')
     df = frame.copy()
     df['timestamp'] = pd.to_datetime(df['timestamp'], format='mixed', errors='coerce', utc=True)
-    if df['timestamp'].isna().any():
-        raise ValueError('Geçersiz veya eksik tarih var; ISO 8601 tarih kullanın.')
-    if df['machine'].isna().any() or df['machine'].astype(str).str.strip().eq('').any():
-        raise ValueError('Makine adı boş olamaz.')
-    df['machine'] = df['machine'].astype(str).str.strip()
+    _reject_records(df['timestamp'].isna(), 'Geçersiz veya eksik tarih var; ISO 8601 tarih kullanın.')
+    machine_names = df['machine'].astype('string').str.strip()
+    _reject_records(machine_names.fillna('').eq(''), 'Makine adı boş olamaz.')
+    df['machine'] = machine_names.astype(str)
     for col in REQUIRED[2:]:
         df[col] = pd.to_numeric(df[col], errors='coerce')
-        if not np.isfinite(df[col]).all() or (df[col] < 0).any():
-            raise ValueError(f'{col}: sonlu ve sıfır veya pozitif sayılar gerekli.')
+        _reject_records(~np.isfinite(df[col]) | df[col].isna() | (df[col] < 0),
+                        f'{col}: sonlu ve sıfır veya pozitif sayılar gerekli.')
     for col in ['production_count', 'scrap_count']:
-        if (df[col] % 1 != 0).any():
-            raise ValueError(f'{col}: adetler tam sayı olmalı.')
-    if (df['shift_minutes'] <= 0).any():
-        raise ValueError('Vardiya süresi sıfırdan büyük olmalı.')
-    if (df['scrap_count'] > df['production_count']).any():
-        raise ValueError('Hatalı ürün adedi üretim adedini aşamaz.')
-    if (df['downtime_minutes'] > df['shift_minutes']).any():
-        raise ValueError('Duruş süresi vardiya süresini aşamaz.')
-    if ((df['downtime_minutes'] == df['shift_minutes']) & (df['production_count'] > 0)).any():
-        raise ValueError('Vardiyanın tamamı duruşken üretim adedi sıfır olmalı.')
-    if df.duplicated(['timestamp', 'machine']).any():
-        raise ValueError('Aynı tarih ve makine için yinelenen kayıt var.')
+        _reject_records(df[col] % 1 != 0, f'{col}: adetler tam sayı olmalı.')
+    _reject_records(df['shift_minutes'] <= 0, 'Vardiya süresi sıfırdan büyük olmalı.')
+    _reject_records(df['scrap_count'] > df['production_count'], 'Hatalı ürün adedi üretim adedini aşamaz.')
+    _reject_records(df['downtime_minutes'] > df['shift_minutes'], 'Duruş süresi vardiya süresini aşamaz.')
+    _reject_records(df['downtime_minutes'].eq(df['shift_minutes']) & df['production_count'].gt(0),
+                    'Vardiyanın tamamı duruşken üretim adedi sıfır olmalı.')
+    _reject_records(df.duplicated(['timestamp', 'machine'], keep=False),
+                    'Aynı tarih ve makine için yinelenen kayıt var.')
     if 'is_anomaly' in df:
         df['is_anomaly'] = pd.to_numeric(df['is_anomaly'], errors='coerce')
-        if not df['is_anomaly'].isin([0, 1]).all():
-            raise ValueError('is_anomaly yalnızca 0 veya 1 olmalı; etiketsiz veri için kolonu kaldırın.')
+        _reject_records(~df['is_anomaly'].isin([0, 1]),
+                        'is_anomaly yalnızca 0 veya 1 olmalı; etiketsiz veri için kolonu kaldırın.')
     return df.sort_values(['timestamp', 'machine']).reset_index(drop=True)
 
 
@@ -117,13 +125,16 @@ def analyze(frame: pd.DataFrame, contamination: float = 0.08, train_ratio: float
                 machine_models[str(machine)].fit(feature_frame(group))
     fallback_machines = sorted(set(test['machine']) - set(machine_models)) if model_scope == 'per_machine' else []
     test['anomaly_score'] = np.nan
-    test['predicted_anomaly'] = 0
     test_features = feature_frame(test)
-    for machine, group in test.groupby('machine', sort=True):
-        active_model = machine_models.get(str(machine), model)
-        scores = -active_model.decision_function(test_features.loc[group.index])
-        test.loc[group.index, 'anomaly_score'] = scores
-        test.loc[group.index, 'predicted_anomaly'] = (scores > 0).astype(int)
+    uses_machine_model = test['machine'].isin(machine_models)
+    test['scoring_model_scope'] = np.where(uses_machine_model, 'per_machine', 'shared')
+    shared_features = test_features.loc[~uses_machine_model]
+    if not shared_features.empty:
+        test.loc[shared_features.index, 'anomaly_score'] = -model.decision_function(shared_features)
+    for machine, group in test.loc[uses_machine_model].groupby('machine', sort=True):
+        test.loc[group.index, 'anomaly_score'] = -machine_models[machine].decision_function(
+            test_features.loc[group.index])
+    test['predicted_anomaly'] = test['anomaly_score'].gt(0).astype(int)
     test[FEATURES[1:]] = test_features[FEATURES[1:]]
     metrics = None
     if 'is_anomaly' in test:
@@ -140,8 +151,10 @@ def analyze(frame: pd.DataFrame, contamination: float = 0.08, train_ratio: float
 
 def record_context(result: Analysis, index: int) -> dict:
     row = result.test.loc[index]
-    same = result.train['machine'].eq(row['machine'])
-    baseline = result.train_features.loc[same] if same.any() else result.train_features
+    uses_machine_model = row['machine'] in result.machine_models
+    baseline = result.train_features
+    if uses_machine_model:
+        baseline = baseline.loc[result.train['machine'].eq(row['machine'])]
     values = feature_frame(result.test.loc[[index]]).iloc[0]
     features = {}
     for key in FEATURES:
@@ -159,7 +172,8 @@ def record_context(result: Analysis, index: int) -> dict:
         'machine': str(row['machine']), 'timestamp': row['timestamp'].isoformat(),
         'predicted_anomaly': bool(row['predicted_anomaly']),
         'anomaly_score': float(row['anomaly_score']),
-        'baseline_scope': 'same_machine' if same.any() else 'all_training_machines',
+        'scoring_model_scope': 'per_machine' if uses_machine_model else 'shared',
+        'baseline_scope': 'same_machine' if uses_machine_model else 'all_training_machines',
         'baseline_record_count': len(baseline),
         'features': features,
     }

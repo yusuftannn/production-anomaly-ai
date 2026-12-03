@@ -1,11 +1,10 @@
 import hashlib
-import io
 import json
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from sklearn.metrics import precision_recall_fscore_support
-from core import analyze, export_csv, export_report, record_context
+from core import analyze, export_csv, export_report, read_production_csv, record_context
 from demo import generate_demo
 from ollama_client import explain, list_models
 
@@ -33,9 +32,7 @@ try:
             st.code('timestamp,machine,production_count,scrap_count,downtime_minutes,shift_minutes')
             st.stop()
         raw = upload.getvalue()
-        if len(raw) > 10 * 1024 * 1024:
-            raise ValueError('CSV en fazla 10 MB olabilir.')
-        df = pd.read_csv(io.BytesIO(raw), sep=sep, encoding='utf-8-sig')
+        df = read_production_csv(raw, sep)
         fingerprint = hashlib.sha256(raw).hexdigest()
     else:
         df = generate_demo()
@@ -175,7 +172,10 @@ with inspect:
         feature_details['Geçmiş aralığı'] = feature_details['Geçmiş aralığı'].map({
             'below': 'Altında', 'within': 'İçinde', 'above': 'Üstünde'})
         st.dataframe(feature_details, width='stretch')
-        st.caption('Referans: eğitimdeki aynı makine kayıtları; bulunamazsa tüm eğitim kayıtları. Bunlar model özellik katkıları değildir.')
+        scope = ('Makineye özel model · aynı makinenin eğitim kayıtları'
+                 if ctx['scoring_model_scope'] == 'per_machine'
+                 else 'Ortak model · tüm makinelerin eğitim kayıtları')
+        st.caption(f"{scope} · {ctx['baseline_record_count']} kayıt. Bunlar model özellik katkıları değildir.")
         model = st.text_input('Yüklü Ollama model adı', placeholder='ollama list çıktısındaki ad')
         if st.button('Yüklü modelleri göster'):
             try:
@@ -216,7 +216,7 @@ with learn:
 
 **F1:** Precision ve recall'un harmonik ortalaması.
 
-Bu ilk sürüm tüm makineler için ortak model kullanır. Ürün ve makine hızları çok farklıysa normal farklar
-anomali sayılabilir. Sonraki adım ürün bağlamı ve makine başına model karşılaştırmasıdır.
+Varsayılan ortak modelin yanında makineye özel model seçilebilir. Eğitimde 30 kaydı olmayan makineler
+ortak modelle değerlendirilir. Kayıt incelemesindeki referans aralığı, puanı üreten modelin eğitim kapsamına dayanır.
 Test skoruna bakarak eşiği tekrar tekrar seçersen test verisine uyum sağlamış olursun;
 ciddi karşılaştırmalarda ayrı doğrulama dönemi ve en son dokunulmamış test dönemi kullan.''')

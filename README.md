@@ -66,7 +66,7 @@ timestamp,machine,production_count,scrap_count,downtime_minutes,shift_minutes
 Kolon açıklamaları:
 
 - `timestamp`: ISO 8601 tarih/zaman. Yalnızca tarih içeren değerler ile saat dilimi içeren zaman damgaları aynı dosyada kullanılabilir. Saat dilimi belirtilmeyen değerler UTC olarak yorumlanır.
-- `machine`: Makine kimliği
+- `machine`: Metin olarak okunan makine kimliği (`001` ve `1` ayrı kimliklerdir).
 - `production_count`: toplam üretim adedi
 - `scrap_count`: hatalı ürün adedi
 - `downtime_minutes`: duruş süresi
@@ -74,6 +74,7 @@ Kolon açıklamaları:
 - `is_anomaly`: isteğe bağlı gerçek etiket (0 veya 1); etiketsiz kullanımda bu kolonu eklemeyin.
 
 İsteğe bağlı etiket yoksa `is_anomaly` sütununu kaldırabilirsiniz. Aynı makine için aynı zamana ait tekrarlı kayıtlar kabul edilmez.
+Doğrulama hatalarında kayıt numaraları CSV başlığı hariç 1'den başlar.
 
 ## Ollama Kullanımı
 
@@ -99,7 +100,7 @@ Ardından uygulamadaki model alanına kullandığınız model adını yazın. Se
 
 ## Sınırlamalar
 
-- Tüm makineler için tek ortak model kullanılır.
+- Makineye özel model için en az 30 eğitim kaydı gerekir. Sonuç CSV'sindeki `scoring_model_scope` alanı, puanı üreten modelin kapsamını gösterir. Kayıt incelemesindeki geçmiş istatistikleri de aynı eğitim kapsamından hesaplanır.
 - Gerçek üretim bağlamı (ürün tipi, bakım, vardiya türü vb.) henüz kullanılmaz.
 - Model çıktısı, kesin arıza nedeni veya gelecekteki arıza tahmini değildir.
 - Test verisinde eşik seçimi, veri setine uyum sağlayabilir; bu nedenle gerçek operasyonel kullanım için ek doğrulama önerilir.

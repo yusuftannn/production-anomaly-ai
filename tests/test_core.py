@@ -5,7 +5,8 @@ import zipfile
 from datetime import timedelta, timezone
 from unittest.mock import patch, MagicMock
 import pandas as pd
-from core import analyze, validate_data, feature_frame, FEATURES, export_csv, export_report, record_context
+from core import (analyze, validate_data, feature_frame, FEATURES, export_csv, export_report,
+                  read_production_csv, record_context)
 from demo import generate_demo
 from ollama_client import explain
 
@@ -33,6 +34,23 @@ class ModelTests(unittest.TestCase):
     def test_test_features_are_present_for_every_machine(self):
         test = self.result.test
         pd.testing.assert_frame_equal(test[FEATURES], feature_frame(test))
+        self.assertTrue(test['scoring_model_scope'].eq('shared').all())
+        pd.testing.assert_series_equal(
+            test['anomaly_score'],
+            pd.Series(-self.result.model.decision_function(test[FEATURES]),
+                      index=test.index, name='anomaly_score'),
+        )
+
+    def test_csv_preserves_machine_ids_and_reports_invalid_record_position(self):
+        data = self.df.copy()
+        data['machine'] = data['machine'].map(dict(zip(sorted(data.machine.unique()), ['001', '1', 'NA', '004'])))
+        raw = data.to_csv(index=False, sep=';').encode('utf-8-sig')
+        parsed = read_production_csv(raw, ';')
+        self.assertEqual(set(validate_data(parsed).machine), {'001', '1', 'NA', '004'})
+        parsed.index += 100
+        parsed.iloc[2, parsed.columns.get_loc('scrap_count')] = -1
+        with self.assertRaisesRegex(ValueError, r'scrap_count:.*Veri kayıt numaraları: 3 \(toplam 1\)'):
+            validate_data(parsed)
 
     def test_mixed_iso_timestamps_are_normalized_to_utc(self):
         data = self.df.copy()
@@ -56,11 +74,26 @@ class ModelTests(unittest.TestCase):
 
     def test_per_machine_model_falls_back_without_enough_history(self):
         known_machines = self.df[self.df.machine != 'Makine-04']
-        late_machine = self.df[self.df.machine == 'Makine-04'].tail(20)
-        result = analyze(pd.concat([known_machines, late_machine]), model_scope='per_machine')
+        late_machine = self.df[self.df.machine == 'Makine-04'].tail(20).copy()
+        late_machine.loc[late_machine.index[0], 'timestamp'] = self.df.timestamp.min()
+        unseen_machine = late_machine.iloc[1:].assign(machine='Makine-05')
+        result = analyze(pd.concat([known_machines, late_machine, unseen_machine]), model_scope='per_machine')
         self.assertNotIn('Makine-04', result.machine_models)
         self.assertIn('Makine-04', result.fallback_machines)
-        self.assertIn('Makine-04', result.unseen_machines)
+        self.assertNotIn('Makine-04', result.unseen_machines)
+        self.assertIn('Makine-05', result.unseen_machines)
+        for machine, rows in result.test.groupby('machine'):
+            model = result.machine_models.get(machine, result.model)
+            expected_scope = 'per_machine' if machine in result.machine_models else 'shared'
+            self.assertTrue(rows['scoring_model_scope'].eq(expected_scope).all())
+            pd.testing.assert_series_equal(
+                rows['anomaly_score'],
+                pd.Series(-model.decision_function(rows[FEATURES]), index=rows.index, name='anomaly_score'),
+            )
+        index = result.test.index[result.test.machine.eq('Makine-04')][0]
+        ctx = record_context(result, index)
+        self.assertEqual(ctx['baseline_scope'], 'all_training_machines')
+        self.assertEqual(ctx['baseline_record_count'], len(result.train))
 
     def test_metrics_are_reported_per_machine(self):
         test = self.result.test
@@ -103,10 +136,11 @@ class ModelTests(unittest.TestCase):
         self.assertIsNone(analyze(self.df.drop(columns='is_anomaly')).metrics)
 
     def test_reference_uses_past_same_machine(self):
-        idx = self.result.test.index[0]
-        ctx = record_context(self.result, idx)
+        result = analyze(self.df, model_scope='per_machine')
+        idx = result.test.index[0]
+        ctx = record_context(result, idx)
         self.assertEqual(ctx['baseline_scope'], 'same_machine')
-        past = self.result.train_features.loc[self.result.train.machine == ctx['machine']]
+        past = result.train_features.loc[result.train.machine == ctx['machine']]
         self.assertEqual(ctx['features']['scrap_rate']['training_median'], past.scrap_rate.median())
         for item in ctx['features'].values():
             self.assertIn(item['range_status'], {'below', 'within', 'above'})
@@ -119,7 +153,9 @@ class ModelTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(export_report(self.result, metadata))) as archive:
             self.assertEqual(set(archive.namelist()), {
                 'test_results.csv', 'metrics.json', 'run_metadata.json'})
-            self.assertIn('predicted_anomaly', archive.read('test_results.csv').decode('utf-8-sig'))
+            results_csv = archive.read('test_results.csv').decode('utf-8-sig')
+            self.assertIn('predicted_anomaly', results_csv)
+            self.assertIn('scoring_model_scope', results_csv)
             self.assertEqual(json.loads(archive.read('metrics.json')), self.result.metrics)
             self.assertEqual(json.loads(archive.read('run_metadata.json')), metadata)
 
